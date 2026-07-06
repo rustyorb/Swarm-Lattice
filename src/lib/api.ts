@@ -70,11 +70,12 @@ export async function generateContent(
   apiKey: string, 
   model: string, 
   messages: {role: string, content: string}[],
-  options?: { temperature?: number; responseFormat?: "json_object" | "text" },
+  options?: { temperature?: number; responseFormat?: "json_object" | "text", signal?: AbortSignal },
   customUrl?: string
 ): Promise<string> {
   const temperature = options?.temperature ?? 0.2;
   const responseFormat = options?.responseFormat;
+  const signal = options?.signal;
 
   if (provider === "ollama" || provider === "lmstudio") {
     const url = (customUrl || (provider === "ollama" ? "http://localhost:11434" : "http://localhost:1234")) + "/v1/chat/completions";
@@ -88,7 +89,8 @@ export async function generateContent(
     const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        ...(signal && { signal })
     });
 
     if (!res.ok) {
@@ -103,7 +105,8 @@ export async function generateContent(
   const res = await fetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, apiKey, model, messages, temperature, responseFormat })
+    body: JSON.stringify({ provider, apiKey, model, messages, temperature, responseFormat }),
+    ...(signal && { signal })
   });
 
   if (!res.ok) {

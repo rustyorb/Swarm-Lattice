@@ -43,13 +43,16 @@ async function startServer() {
       let headers: any = { "Content-Type": "application/json" };
       let body: any = { model, messages, temperature };
 
-      if (responseFormat === "json_object" && provider !== "anthropic") {
+      if (responseFormat === "json_object" && provider !== "anthropic" && provider !== "openrouter") {
         body.response_format = { type: "json_object" };
       }
 
       if (provider === "openrouter") {
         url = "https://openrouter.ai/api/v1/chat/completions";
         headers["Authorization"] = `Bearer ${apiKey}`;
+        // OpenRouter recommends setting HTTP-Referer and X-Title
+        headers["HTTP-Referer"] = "https://swarmlattice.ai";
+        headers["X-Title"] = "SwarmLattice";
       } else if (provider === "openai") {
         url = "https://api.openai.com/v1/chat/completions";
         headers["Authorization"] = `Bearer ${apiKey}`;
@@ -85,7 +88,13 @@ async function startServer() {
         throw new Error(`Provider error: ${err}`);
       }
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any;
+      try {
+        data = JSON.parse(rawText);
+      } catch (e) {
+        throw new Error(`Provider returned invalid JSON: ${rawText.substring(0, 200)}...`);
+      }
       
       if (provider === "anthropic") {
         return res.json({ content: data.content[0].text });

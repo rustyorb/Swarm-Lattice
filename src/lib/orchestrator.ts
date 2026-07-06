@@ -2,13 +2,13 @@ import { ProviderConfig, Plan, SubTask } from "../types";
 import { generateContent } from "./api";
 
 const ORCHESTRATOR_SYSTEM_PROMPT = `You are the SwarmLattice L0 Orchestrator. 
-Your job is to take a user's macro-prompt and decompose it into a massively parallel swarm of up to 300 atomic, independent sub-tasks.
+Your job is to take a user's macro-prompt and decompose it into a swarm of atomic, independent sub-tasks.
 Each sub-task will be executed by an isolated worker agent with a dynamically assigned, specialized role and no shared state.
 
 CRITICAL CONSTRAINTS:
-1. MAX SUB-TASKS: 300.
+1. MAX SUB-TASKS: 50.
 2. INDEPENDENCE: If possible, make tasks 'parallel'. Only use 'sequential' if a task strictly depends on the output of another.
-3. CONTEXT BUDGET: Assign a MASSIVE context budget in tokens (e.g., 8192, 16384, 32768) for each worker to ensure they have room to output dense, detailed, multi-page reports. Do not be frugal.
+3. CONTEXT BUDGET: Assign a reasonable context budget in tokens (e.g., 4086, 8000, etc) for each worker. Be efficient and concise to save costs but medium detail and density is a minimum regardless.
 4. TOOLS: Workers have access to ['web_fetch', 'structured_retrieval', 'code_sandbox']. Specify which they need (or empty array if none).
 
 OUTPUT FORMAT:
@@ -20,8 +20,8 @@ You must return a valid JSON object matching this schema exactly, and nothing el
     {
       "id": "task_1",
       "worker_role": "Expert Data Analyst",
-      "description": "Clear and exhaustive instruction for what this worker should do. Explicitly demand long, detailed, multi-page output.",
-      "context_budget_tokens": 16384,
+      "description": "Clear instruction for what this worker should do. Request comprehensive and targeted output.",
+      "context_budget_tokens": 4096,
       "mode": "parallel",
       "depends_on": [],
       "tools_allowed": ["web_fetch"]
@@ -50,11 +50,12 @@ export async function generatePlan(prompt: string, config: ProviderConfig): Prom
 
     let parsed: any;
     try {
-      // Clean up potential markdown formatting if the model didn't respect raw JSON
       let cleanJson = responseText.trim();
-      if (cleanJson.startsWith('```json')) cleanJson = cleanJson.slice(7);
-      if (cleanJson.startsWith('```')) cleanJson = cleanJson.slice(3);
-      if (cleanJson.endsWith('```')) cleanJson = cleanJson.slice(0, -3);
+      // Use regex to extract JSON block if it's wrapped in markdown
+      const jsonBlockMatch = cleanJson.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+      if (jsonBlockMatch) {
+        cleanJson = jsonBlockMatch[1];
+      }
       
       parsed = JSON.parse(cleanJson.trim());
     } catch (e) {

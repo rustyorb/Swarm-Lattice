@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Download, Copy, ArrowLeft, RefreshCw, FileText, CheckCircle, Edit3, MessageSquare, Send, X, Loader2 } from 'lucide-react';
+import { Download, Copy, ArrowLeft, RefreshCw, FileText, CheckCircle, Edit3, MessageSquare, Send, X, Loader2, Users } from 'lucide-react';
 import { Run, ProviderConfig } from '../types';
 import { SynthesisResult } from '../lib/synthesis';
 import { generateContent } from '../lib/api';
@@ -15,7 +15,7 @@ interface ArtifactViewerProps {
 
 export default function ArtifactViewer({ run, synthesis, config, onBack, onRetryFailed }: ArtifactViewerProps) {
   const [copied, setCopied] = useState(false);
-  const [activeTab, setActiveTab] = useState<'view' | 'edit'>('view');
+  const [activeTab, setActiveTab] = useState<'view' | 'edit' | 'debate'>('view');
   const [content, setContent] = useState(synthesis.content);
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   
@@ -24,15 +24,87 @@ export default function ArtifactViewer({ run, synthesis, config, onBack, onRetry
   const [isAssistantTyping, setIsAssistantTyping] = useState(false);
   
   const chatEndRef = useRef<HTMLDivElement>(null);
+  
+  // Debate State
+  const [debateLog, setDebateLog] = useState<{speaker: string, role: string, message: string, color: string, bg?: string, border?: string}[]>([]);
+  const [isDebating, setIsDebating] = useState(false);
+  const debateEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatHistory, isAssistantTyping]);
 
+  useEffect(() => {
+    debateEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [debateLog, isDebating]);
+
   const handleCopy = () => {
     navigator.clipboard.writeText(content);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+  
+  const startDebate = async () => {
+    if (isDebating) return;
+    setActiveTab('debate');
+    setIsDebating(true);
+    setDebateLog([]);
+
+    const personas = [
+      { name: "The Critic", role: "Identifying flaws, missing context, and logical fallacies.", color: "text-red-400", bg: "bg-red-500/10", border: "border-red-500/20" },
+      { name: "The Visionary", role: "Defending the broader vision, connecting dots, and expanding ideas.", color: "text-blue-400", bg: "bg-blue-500/10", border: "border-blue-500/20" },
+      { name: "The Pragmatist", role: "Finding actionable middle-ground, summarizing takeaways, and keeping the debate grounded.", color: "text-emerald-400", bg: "bg-emerald-500/10", border: "border-emerald-500/20" }
+    ];
+
+    let currentLog: {speaker: string, role: string, message: string, color: string, bg?: string, border?: string}[] = [];
+    
+    // Announce debate start
+    setDebateLog([{ speaker: "System", role: "Moderator", message: "Starting live peer-review debate on the generated artifact...", color: "text-zinc-400" }]);
+
+    for (let round = 1; round <= 2; round++) {
+      for (const persona of personas) {
+        if (!isDebating) break;
+        
+        try {
+          const debateHistoryContext = currentLog.map(l => `${l.speaker}: ${l.message}`).join("\n\n");
+          
+          const systemPrompt = `You are participating in a live peer-review debate over a generated document.
+Your persona: ${persona.name}
+Your role in this debate: ${persona.role}
+
+CURRENT DOCUMENT:
+${content.substring(0, 8000)}
+
+PREVIOUS DEBATE HISTORY:
+${debateHistoryContext || "None yet. You are the first to speak."}
+
+INSTRUCTIONS:
+Provide your next argument, critique, or defense based strictly on your persona. Be concise (1-2 paragraphs), passionate, and directly address the document or the other speakers. Do not break character.`;
+
+          const response = await generateContent(
+            config.provider_name,
+            config.api_key,
+            config.selected_model || "",
+            [{ role: "system", content: systemPrompt }, { role: "user", content: "State your argument now." }],
+            { temperature: 0.7 },
+            config.custom_url
+          );
+
+          const newEntry = { speaker: persona.name, role: persona.role, message: response, color: persona.color, bg: persona.bg, border: persona.border };
+          currentLog = [...currentLog, newEntry];
+          setDebateLog(prev => [...prev, newEntry]);
+          
+          // Artificial delay for reading
+          await new Promise(r => setTimeout(r, 2000));
+        } catch (e: any) {
+           setDebateLog(prev => [...prev, { speaker: "System", role: "Error", message: `Debate interrupted: ${e.message}`, color: "text-red-500" }]);
+           break;
+        }
+      }
+    }
+    
+    setIsDebating(false);
+    setDebateLog(prev => [...prev, { speaker: "System", role: "Moderator", message: "Debate concluded.", color: "text-zinc-400" }]);
   };
   
   const handleDownload = () => {
@@ -146,6 +218,13 @@ If you are just answering a question or providing feedback, respond normally wit
               >
                 Edit
               </button>
+              <button 
+                onClick={() => setActiveTab('debate')}
+                className={`px-3 py-1.5 text-sm rounded-md transition-colors flex items-center gap-2 ${activeTab === 'debate' ? 'bg-indigo-500/20 text-indigo-400' : 'text-zinc-400 hover:text-white'}`}
+              >
+                <Users size={14} />
+                Debate
+              </button>
             </div>
             
             <button 
@@ -187,6 +266,48 @@ If you are just answering a question or providing feedback, respond normally wit
                 onChange={(e) => setContent(e.target.value)}
                 className="w-full h-full bg-transparent text-sm text-zinc-200 font-mono resize-none focus:outline-none"
               />
+            ) : activeTab === 'debate' ? (
+              <div className="flex flex-col h-full">
+                {!isDebating && debateLog.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center">
+                    <Users size={48} className="text-indigo-400/50 mb-4" />
+                    <h3 className="text-xl font-medium text-white mb-2">Initiate Peer Review Debate</h3>
+                    <p className="text-zinc-400 max-w-md mb-6">Watch an autonomous panel of AI personas organically critique, defend, and iterate on this artifact in real-time to uncover hidden flaws and improvements.</p>
+                    <button onClick={startDebate} className="px-6 py-3 bg-indigo-500 hover:bg-indigo-600 text-white font-medium rounded-lg transition-colors shadow-lg shadow-indigo-500/20">
+                      Start Live Debate
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-y-auto space-y-6 pb-20">
+                    {debateLog.map((log, i) => (
+                      <div key={i} className={`flex flex-col animate-in slide-in-from-bottom-4 ${log.speaker === 'System' ? 'items-center text-center' : 'items-start'}`}>
+                        {log.speaker === 'System' ? (
+                          <div className="px-4 py-2 bg-zinc-900 rounded-full text-xs text-zinc-500 font-medium">
+                            {log.message}
+                          </div>
+                        ) : (
+                          <div className={`max-w-[85%] rounded-xl p-5 border ${log.bg as string} ${log.border as string}`}>
+                            <div className="flex items-center gap-2 mb-2">
+                              <span className={`font-bold ${log.color as string}`}>{log.speaker}</span>
+                              <span className="text-xs text-zinc-500 bg-black/20 px-2 py-0.5 rounded uppercase tracking-wider">{log.role}</span>
+                            </div>
+                            <div className="prose prose-invert prose-sm max-w-none text-zinc-300 leading-relaxed">
+                              <ReactMarkdown>{log.message}</ReactMarkdown>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {isDebating && (
+                      <div className="flex items-center gap-3 text-zinc-500 p-4">
+                        <Loader2 size={16} className="animate-spin" />
+                        <span className="text-sm font-medium animate-pulse">Awaiting next speaker...</span>
+                      </div>
+                    )}
+                    <div ref={debateEndRef} />
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="prose prose-invert prose-zinc max-w-none text-sm leading-relaxed whitespace-pre-wrap">
                 {run.output_format === 'markdown' ? (

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, Square, AlertCircle, CheckCircle, Clock, Search, ChevronRight, X, RefreshCw } from 'lucide-react';
+import { Play, Pause, Square, AlertCircle, CheckCircle, Clock, Search, ChevronRight, X, RefreshCw, LayoutGrid, Network } from 'lucide-react';
 import { Plan, SubTask, WorkerState, ProviderConfig } from '../types';
 import { generateContent } from '../lib/api';
+import SwarmNodeGraph from './SwarmNodeGraph';
 
 interface SwarmLiveViewProps {
   plan: Plan;
@@ -22,10 +23,12 @@ export default function SwarmLiveView({ plan, config, onCancel, onSynthesize }: 
   const [isPaused, setIsPaused] = useState(false);
   const [isCancelled, setIsCancelled] = useState(false);
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'grid' | 'graph'>('graph');
   
   // Ref to track if we should continue launching
   const isPausedRef = useRef(isPaused);
   const isCancelledRef = useRef(isCancelled);
+  const launchedWorkersRef = useRef<Set<string>>(new Set());
   
   useEffect(() => {
     isPausedRef.current = isPaused;
@@ -38,6 +41,8 @@ export default function SwarmLiveView({ plan, config, onCancel, onSynthesize }: 
 
   const executeWorker = async (task: SubTask) => {
     if (isCancelledRef.current) return;
+    if (launchedWorkersRef.current.has(task.id)) return;
+    launchedWorkersRef.current.add(task.id);
     
     updateWorker(task.id, { status: 'running', started_at: Date.now() });
 
@@ -79,7 +84,7 @@ Format 2: Final Answer (When you have gathered enough information)
       const userPrompt = `TASK DESCRIPTION:
 ${task.description}
 
-CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final answer. Do not summarize or provide brief overviews. Generate a massive amount of high-density information relevant to your role. Provide multi-page equivalents of analysis. Make sure it is strictly valid JSON.`;
+CRITICAL: You MUST provide a highly detailed, comprehensive, and exhaustive final answer. Do not summarize or provide brief overviews. Generate a large amount of high-density, valuable information relevant to your role. Provide deep analysis. Make sure it is strictly valid JSON.`;
 
       let messages: any[] = [
         { role: "system", content: systemPrompt },
@@ -93,14 +98,30 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
 
       while (iterations < MAX_ITERATIONS && !isCancelledRef.current) {
         addLog(`[Iteration ${iterations + 1}] Querying model...`);
-        const response = await generateContent(
-          config.provider_name,
-          config.api_key,
-          config.selected_model || "",
-          messages,
-          { temperature: 0.4, responseFormat: "json_object" },
-          config.custom_url
-        );
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout per iteration
+        let response;
+        try {
+          response = await generateContent(
+            config.provider_name,
+            config.api_key,
+            config.selected_model || "",
+            messages,
+            { temperature: 0.4, responseFormat: "json_object", signal: controller.signal },
+            config.custom_url
+          );
+        } catch (e: any) {
+          if (e.name === 'AbortError') {
+            addLog(`Timeout: Model did not respond within 30 seconds.`);
+            updateWorker(task.id, { status: 'failed', ended_at: Date.now() });
+            return;
+          }
+          addLog(`Error querying model: ${e.message}`);
+          updateWorker(task.id, { status: 'failed', ended_at: Date.now() });
+          return;
+        } finally {
+          clearTimeout(timeoutId);
+        }
         
         let parsed;
         try {
@@ -125,11 +146,19 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
           messages.push({ role: "assistant", content: response });
           try {
             const endpoint = parsed.action === 'web_search' ? 'search' : parsed.action === 'web_fetch' ? 'fetch' : 'run_code';
-            const res = await fetch(`/api/tools/${endpoint}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(parsed.action_input)
-            });
+            const toolController = new AbortController();
+            const toolTimeoutId = setTimeout(() => toolController.abort(), 20000); // 20 second timeout for tools
+            let res;
+            try {
+              res = await fetch(`/api/tools/${endpoint}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(parsed.action_input),
+                signal: toolController.signal
+              });
+            } finally {
+              clearTimeout(toolTimeoutId);
+            }
             const toolResult = await res.text();
             addLog(`Tool '${parsed.action}' completed (${toolResult.length} bytes).`);
             messages.push({ role: "user", content: `Tool Result:\n${toolResult.substring(0, 15000)}\n\nNow, either use another tool or provide the final_answer.` });
@@ -174,22 +203,68 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
     }
   };
 
-  // Launch swarm loop
+  // Launch and manage swarm loop
   useEffect(() => {
-    const launchSwarm = async () => {
-      // Very basic concurrency execution
-      const parallelTasks = plan.sub_tasks.filter(t => t.mode === 'parallel');
-      
-      // Fire and forget execution for UI responsiveness
-      parallelTasks.forEach(task => {
-        executeWorker(task);
-      });
-      
-      // Sequential tasks would wait here (deferred to slice 7, or naive implementation)
-    };
+    if (isCancelled || isPaused) return;
     
-    launchSwarm();
-  }, []); // Run once on mount
+    const pendingTasks = plan.sub_tasks.filter(t => {
+      const state = workers.find(w => w.id === t.id);
+      return state?.status === 'pending';
+    });
+
+    const runningCount = workers.filter(w => w.status === 'running').length;
+
+    let anyTaskStarted = false;
+
+    pendingTasks.forEach(task => {
+      if (!task.depends_on || task.depends_on.length === 0 || task.mode === 'parallel') {
+         executeWorker(task);
+         anyTaskStarted = true;
+      } else {
+         const canRun = task.depends_on.every(depId => {
+            const depState = workers.find(w => w.id === depId);
+            return depState?.status === 'resolved';
+         });
+         
+         if (canRun) {
+            executeWorker(task);
+            anyTaskStarted = true;
+         } else {
+           const hasFailedDep = task.depends_on.some(depId => {
+              const depState = workers.find(w => w.id === depId);
+              return !depState || depState.status === 'failed' || depState.status === 'budget_exceeded' || depState.status === 'cancelled';
+           });
+           
+           if (hasFailedDep) {
+               updateWorker(task.id, { 
+                 status: 'failed', 
+                 ended_at: Date.now(),
+                 failure_reason: "A dependent task failed"
+               });
+           }
+         }
+      }
+    });
+
+    // Deadlock detection: If nothing is running, there are pending tasks, and we didn't just start any
+    if (runningCount === 0 && pendingTasks.length > 0 && !anyTaskStarted) {
+      pendingTasks.forEach(task => {
+        const hasPendingDeps = task.depends_on && task.depends_on.some(depId => {
+          const depState = workers.find(w => w.id === depId);
+          return depState?.status === 'pending';
+        });
+        
+        if (hasPendingDeps) {
+          updateWorker(task.id, {
+            status: 'failed',
+            ended_at: Date.now(),
+            failure_reason: "Deadlocked: Circular or unresolved dependencies"
+          });
+        }
+      });
+    }
+
+  }, [workers, isCancelled, isPaused]); // Re-run when workers state changes
 
   const stats = {
     total: workers.length,
@@ -197,9 +272,10 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
     running: workers.filter(w => w.status === 'running').length,
     resolved: workers.filter(w => w.status === 'resolved').length,
     failed: workers.filter(w => w.status === 'failed' || w.status === 'budget_exceeded').length,
+    cancelled: workers.filter(w => w.status === 'cancelled').length,
   };
 
-  const isComplete = stats.resolved + stats.failed === stats.total;
+  const isComplete = stats.resolved + stats.failed + stats.cancelled === stats.total;
   
   useEffect(() => {
     if (isComplete && !isCancelled) {
@@ -248,6 +324,22 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="flex bg-zinc-950 border border-zinc-800 rounded-lg p-1 mr-4">
+            <button 
+              onClick={() => setViewMode('graph')}
+              className={`p-1.5 rounded-md transition-colors ${viewMode === 'graph' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
+              title="Graph View"
+            >
+              <Network size={16} />
+            </button>
+            <button 
+              onClick={() => setViewMode('grid')}
+              className={`p-1.5 rounded-md transition-colors ${viewMode === 'grid' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
+              title="Grid View"
+            >
+              <LayoutGrid size={16} />
+            </button>
+          </div>
           {!isComplete && (
             <button 
               onClick={() => setIsPaused(!isPaused)}
@@ -277,44 +369,52 @@ CRITICAL: You MUST be extremely detailed, exhaustive, and verbose in your final 
         </div>
       </div>
 
-      {/* Grid View */}
-      <div className="flex-1 overflow-y-auto bg-zinc-900/30 border border-zinc-800/50 rounded-xl p-4">
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-          {workers.map(w => {
-            const task = plan.sub_tasks.find(t => t.id === w.id);
-            return (
-              <button
-                key={w.id}
-                onClick={() => setSelectedWorkerId(w.id)}
-                className={`relative flex flex-col p-3 rounded-lg border text-left transition-all hover:scale-[1.02] ${
-                  w.status === 'resolved' ? 'border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-500/50' :
-                  w.status === 'failed' || w.status === 'budget_exceeded' ? 'border-red-500/30 bg-red-500/5 hover:border-red-500/50' :
-                  w.status === 'running' ? 'border-blue-500/50 bg-blue-500/10 hover:border-blue-400' :
-                  w.status === 'cancelled' ? 'border-zinc-700 bg-zinc-800/50' :
-                  'border-zinc-800 bg-zinc-900 hover:border-zinc-700'
-                }`}
-              >
-                <div className="flex items-center justify-between w-full mb-2">
-                  <span className="text-[10px] font-mono text-zinc-500 truncate">{w.id.split('_')[1]}</span>
-                  {w.status === 'running' && <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />}
-                  {w.status === 'resolved' && <CheckCircle size={12} className="text-emerald-400" />}
-                  {(w.status === 'failed' || w.status === 'budget_exceeded') && <AlertCircle size={12} className="text-red-400" />}
-                </div>
-                <p className="text-xs text-zinc-300 line-clamp-2 leading-snug mb-3">
-                  {task?.description}
-                </p>
-                <div className="mt-auto pt-2 border-t border-zinc-800/50 w-full flex items-center justify-between text-[10px] text-zinc-500">
-                  <span>{w.tokens_used > 0 ? `${w.tokens_used}tk` : '--'}</span>
-                  <span>
-                    {w.started_at && w.ended_at 
-                      ? `${((w.ended_at - w.started_at)/1000).toFixed(1)}s` 
-                      : w.status === 'running' ? '...' : '--'}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+      {/* Visualization */}
+      <div className="flex-1 overflow-hidden flex flex-col">
+        {viewMode === 'grid' ? (
+          <div className="flex-1 overflow-y-auto bg-zinc-900/30 border border-zinc-800/50 rounded-xl p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+              {workers.map(w => {
+                const task = plan.sub_tasks.find(t => t.id === w.id);
+                return (
+                  <button
+                    key={w.id}
+                    onClick={() => setSelectedWorkerId(w.id)}
+                    className={`relative flex flex-col p-3 rounded-lg border text-left transition-all hover:scale-[1.02] ${
+                      w.status === 'resolved' ? 'border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-500/50' :
+                      w.status === 'failed' || w.status === 'budget_exceeded' ? 'border-red-500/30 bg-red-500/5 hover:border-red-500/50' :
+                      w.status === 'running' ? 'border-blue-500/50 bg-blue-500/10 hover:border-blue-400' :
+                      w.status === 'cancelled' ? 'border-zinc-700 bg-zinc-800/50' :
+                      'border-zinc-800 bg-zinc-900 hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between w-full mb-2">
+                      <span className="text-[10px] font-mono text-zinc-500 truncate">{w.id.split('_')[1]}</span>
+                      {w.status === 'running' && <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />}
+                      {w.status === 'resolved' && <CheckCircle size={12} className="text-emerald-400" />}
+                      {(w.status === 'failed' || w.status === 'budget_exceeded') && <AlertCircle size={12} className="text-red-400" />}
+                    </div>
+                    <p className="text-xs text-zinc-300 line-clamp-2 leading-snug mb-3">
+                      {task?.description}
+                    </p>
+                    <div className="mt-auto pt-2 border-t border-zinc-800/50 w-full flex items-center justify-between text-[10px] text-zinc-500">
+                      <span>{w.tokens_used > 0 ? `${w.tokens_used}tk` : '--'}</span>
+                      <span>
+                        {w.started_at && w.ended_at 
+                          ? `${((w.ended_at - w.started_at)/1000).toFixed(1)}s` 
+                          : w.status === 'running' ? '...' : '--'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 overflow-hidden">
+            <SwarmNodeGraph plan={plan} workers={workers} onNodeClick={setSelectedWorkerId} />
+          </div>
+        )}
       </div>
 
       {/* Drawer */}
