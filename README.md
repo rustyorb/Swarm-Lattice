@@ -1,82 +1,126 @@
 <div align="center">
   <h1>🐝 SwarmLattice</h1>
-  <p><strong>Massively Parallel Agentic Swarm Intelligence</strong></p>
+  <p><strong>Massively parallel, multi-provider agentic swarm orchestrator</strong></p>
 
   [![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://reactjs.org/)
   [![Vite](https://img.shields.io/badge/Vite-B73BFE?style=for-the-badge&logo=vite&logoColor=FFD62E)](https://vitejs.dev/)
+  [![Express](https://img.shields.io/badge/Express-000000?style=for-the-badge&logo=express&logoColor=white)](https://expressjs.com/)
   [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 </div>
 
 <hr />
 
-## 🌌 Overview
+## Overview
 
-**SwarmLattice** is an advanced, experimental L0 orchestrator designed to decompose user macro-prompts into a massive, highly-parallelized swarm of up to 300 atomic, independent sub-tasks. Each sub-task is executed by an isolated, specialized AI worker agent with a dynamically assigned role, distinct context budget, and toolset.
+SwarmLattice takes a single user prompt, uses an "L0 orchestrator" LLM call to decompose it into up to 50 atomic sub-tasks, runs each sub-task as an independent worker call (in parallel or as a dependency chain), and then synthesizes the collected worker outputs into one dense, cohesive artifact (Markdown, JSON, or CSV). Everything runs from a React SPA backed by a small Express API that proxies requests to the configured LLM provider.
 
-Instead of monolithic LLM requests, SwarmLattice leverages the power of horizontal agentic scaling to produce ultra-dense, multi-page, exhaustively detailed deliverables.
+## Features
 
-## ✨ Features
+- **Plan → Review → Execute pipeline** — the orchestrator produces a JSON plan of sub-tasks (`src/lib/orchestrator.ts`), which is shown for review (`PlanReview.tsx`) before the swarm executes.
+- **Live swarm view** — real-time per-worker status, token usage, and logs while workers run (`SwarmLiveView.tsx`, `SwarmNodeGraph.tsx`).
+- **Multi-provider support** — Gemini, OpenAI, Anthropic, OpenRouter, Venice AI, and local Ollama/LM Studio endpoints, configurable per-provider in the Settings modal (`SettingsModal.tsx`).
+- **Worker tool sandbox** — server-side endpoints for web search (DuckDuckGo HTML scrape), web fetch (HTML → sanitized text via Cheerio), and a `vm`-based JS code sandbox (`server.ts`).
+- **Synthesis engine** — combines successful worker payloads into a single exhaustive Markdown/JSON/CSV artifact, tracking accepted vs. rejected workers (`src/lib/synthesis.ts`).
+- **Artifact viewer** — post-synthesis viewer with an in-line conversational assistant for rewriting/editing the artifact (`ArtifactViewer.tsx`).
 
-- **💥 L0 Orchestration Engine**: Dynamically breaks down complex prompts into dozens or hundreds of granular sub-tasks.
-- **🎭 Dynamic Worker Roles**: Workers are instantiated with specialized identities (e.g., "Expert Data Analyst", "Lead Systems Architect") to ensure diverse, high-quality data extraction.
-- **🛠️ Integrated Tool Sandbox**:
-  - **Web Search**: DuckDuckGo-powered HTML scraping.
-  - **Web Fetch**: Deep DOM text extraction and sanitization.
-  - **Run Code**: Safe-ish JS VM for data manipulation and calculation.
-- **🧠 Massive Context Budgets**: Configured to demand extreme detail, preventing summarize-and-skip behaviors typical of standard LLM workflows.
-- **⚡ Live Swarm View**: Real-time telemetry, token counting, log streaming, and status tracking for every active worker node.
-- **📝 Iterative AI Assistant**: Post-synthesis artifact viewer with a built-in conversational AI assistant capable of in-line document rewriting and editing.
-- **🔥 Live Agent Debate (New!)**: Watch specialized AI personas organically critique, defend, and iterate on your final artifact in real-time.
+## Tech stack
 
-## 🚀 Getting Started
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, Vite 6, Tailwind CSS 4, `lucide-react`, `motion`, `react-markdown`, D3 |
+| Backend | Express 4 (dev: Vite middleware mode; prod: static file serving), `tsx` for TS execution |
+| LLM integration | `@google/genai` (Gemini) + raw `fetch` proxies for OpenAI/Anthropic/OpenRouter/Venice AI/Ollama/LM Studio |
+| Scraping/sandbox | `cheerio` (HTML parsing), Node's `vm` module (sandboxed code execution) |
+| Language | TypeScript |
+| Build | Vite (client bundle) + esbuild (bundles `server.ts` to `dist/server.cjs`) |
 
-### Prerequisites
+## Install
 
-- Node.js (v18+ recommended)
-- API Keys for your preferred LLM provider (e.g., Gemini, OpenAI, Anthropic via OpenRouter)
+Requires Node.js.
 
-### Installation
+```bash
+npm install
+```
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/your-username/swarmlattice.git
-   cd swarmlattice
-   ```
+## Configuration
 
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
+Copy `.env.example` to `.env` and set a Gemini API key (used as the server-side fallback when no key is supplied from the UI):
 
-3. **Start the development server:**
-   ```bash
-   npm run dev
-   ```
+```bash
+cp .env.example .env
+```
 
-4. **Open your browser:**
-   Navigate to `http://localhost:3000` to access the SwarmLattice UI.
+```dotenv
+# Required for server-proxied Gemini calls if no per-request key is provided
+GEMINI_API_KEY="your-gemini-api-key"
 
-## 🏗️ Architecture
+# URL this app is hosted at (used for self-referential links)
+APP_URL="http://localhost:3000"
+```
 
-1. **The Prompt (User Input)**: The user provides a high-level objective (e.g., "Analyze the last 10 years of global supply chain disruptions and propose a new predictive model").
-2. **The Lattice Plan (L0 Orchestrator)**: The system decomposes the prompt into parallelized tasks and assigns specialized roles.
-3. **The Swarm (Execution)**: Workers run in parallel, fetching web data, executing code, and generating high-density JSON outputs.
-4. **The Synthesis (Reducer)**: A final high-context LLM pass synthesizes the massive payload of worker JSONs into a cohesive, multi-page Markdown/CSV/JSON artifact.
-5. **The Refinement (Artifact Viewer)**: The user can chat with the output, rewrite sections, or initiate a **Live Debate** where AI personas argue over the quality and accuracy of the artifact.
+Other providers (OpenAI, Anthropic, OpenRouter, Venice AI, Ollama, LM Studio) don't need environment variables — configure their API keys and endpoints from the **Settings (⚙️)** icon in the running app; these are stored in the browser's `localStorage`.
 
-## 🛡️ Configuration
+## Usage
 
-Click the **Settings (⚙️)** icon in the UI to configure your AI providers. The application supports standard Gemini models as well as custom API endpoints for ultimate flexibility.
+Start the dev server (Express + Vite middleware mode, with hot module reload):
 
-## 🤝 Contributing
+```bash
+npm run dev
+```
 
-Contributions are welcome! Please feel free to submit a Pull Request or open an Issue to discuss potential features, optimizations, or bug fixes.
+Then open `http://localhost:3000`, open **Settings** to pick/configure an LLM provider and model, enter a macro-prompt, review the generated task plan, and let the swarm run.
 
-## 📜 License
+### Production build
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+```bash
+npm run build   # builds the client with Vite and bundles server.ts to dist/server.cjs
+npm start        # runs the built server (node dist/server.cjs)
+```
 
-<div align="center">
-  <p>Built with ⚡️ by AI Studio</p>
-</div>
+### Other scripts
+
+| Script | Purpose |
+|---|---|
+| `npm run preview` | Preview the Vite production client build |
+| `npm run lint` | Type-check the project with `tsc --noEmit` |
+| `npm run clean` | Remove `dist/` and `server.js` |
+
+## Project structure
+
+```
+.
+├── server.ts                    # Express app: LLM proxy, model listing, and worker tool endpoints
+├── index.html                   # Vite entry HTML
+├── src/
+│   ├── main.tsx                 # React entry point
+│   ├── App.tsx                  # Top-level app/run state machine
+│   ├── types.ts                 # Shared types (Plan, SubTask, WorkerState, Run, ProviderConfig, ...)
+│   ├── components/
+│   │   ├── PlanReview.tsx       # Review/approve the orchestrator's generated plan
+│   │   ├── SwarmLiveView.tsx    # Live worker execution view
+│   │   ├── SwarmNodeGraph.tsx   # Visual graph of the swarm's task/worker topology
+│   │   ├── ArtifactViewer.tsx   # Final artifact viewer + inline AI editing
+│   │   └── SettingsModal.tsx    # Provider/API-key/model configuration UI
+│   └── lib/
+│       ├── api.ts               # Client-side provider requests (proxy + local providers)
+│       ├── orchestrator.ts      # L0 orchestrator: prompt → task plan
+│       └── synthesis.ts         # Combines worker outputs into a final artifact
+├── vite.config.ts
+├── tsconfig.json
+└── .env.example
+```
+
+## API endpoints (server.ts)
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/generate` | Proxies a chat/generation request to the selected cloud provider (Gemini, OpenAI, Anthropic, OpenRouter, Venice AI) |
+| `POST /api/models` | Lists available models for a cloud provider |
+| `POST /api/tools/search` | Worker tool: DuckDuckGo HTML search scrape |
+| `POST /api/tools/fetch` | Worker tool: fetch a URL and return sanitized page text |
+| `POST /api/tools/run_code` | Worker tool: run JS in a sandboxed `vm` context |
+
+## Testing
+
+No automated test suite is currently configured. `npm run lint` (TypeScript's `tsc --noEmit`) is the only available check.
